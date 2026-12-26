@@ -6,3 +6,5 @@
 !export_favorites.py
 !gunicorn.conf.py
 !*.html
+!docs/
+!docs/*.md
