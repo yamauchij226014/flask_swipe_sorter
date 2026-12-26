@@ -1,0 +1,730 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111111">
+<title>画像選別</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; background: #111; color: #eee;
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    overscroll-behavior: none; overflow: hidden;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #app { display: flex; flex-direction: column; height: 100dvh;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 12px; font-size: 14px; }
+  header .grow { flex: 1; }
+  header button, header select, header a { background: #2a2a2a; color: #eee; border: 0; border-radius: 6px;
+    padding: 6px 10px; font-size: 13px; text-decoration: none; white-space: nowrap; }
+  header select { max-width: 132px; }
+  header select#folder { max-width: 180px; }
+  #stage { position: relative; flex: 1; min-height: 0; margin: 0 8px; overflow: hidden; }
+  .layer { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .layer img { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: 10px;
+    user-select: none; -webkit-user-drag: none; pointer-events: none; }
+  #back { z-index: 0; opacity: .5; transform: scale(.95); }
+  /* カード全面に不透明な背景を敷き、縦横比の違う画像の周囲から次画像が見えるのを防ぐ。 */
+  #card { z-index: 1; touch-action: none; will-change: transform; background: #111; border-radius: 10px; overflow: hidden; }
+  #cardImg { transform-origin: center center; will-change: transform; }
+  #card.anim { transition: transform .22s ease-out, opacity .22s ease-out; }
+  .badge { position: absolute; top: 24px; z-index: 3; padding: 6px 14px; border: 3px solid;
+    border-radius: 10px; font-weight: 700; font-size: 22px; opacity: 0; pointer-events: none;
+    background: rgba(0,0,0,.35); }
+  #badgeFav { right: 20px; color: #0a9a3a; transform: rotate(10deg); }
+  #badgeSkip { left: 20px; color: #9aa7b0; transform: rotate(-10deg); }
+  #badgeTrash { top: auto; bottom: 24px; left: 50%; color: #ff8a8a; transform: translateX(-50%); }
+  .fname { position: absolute; left: 8px; bottom: 8px; z-index: 2; max-width: 70%; padding: 2px 8px;
+    font-size: 12px; line-height: 1.5; color: #eee; background: rgba(0,0,0,.55); border-radius: 6px;
+    pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fname:empty { display: none; }
+  #loadingMsg { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center;
+    justify-content: center; color: #aaa; pointer-events: none; }
+  #empty { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px; color: #aaa; text-align: center; }
+  footer { display: flex; justify-content: center; align-items: center; gap: 18px; padding: 12px; }
+  footer button { width: 64px; height: 64px; border-radius: 50%; border: 0; background: #2a2a2a;
+    color: #eee; font-size: 28px; }
+  footer button.small { width: 48px; height: 48px; font-size: 20px; }
+  #toast { position: fixed; left: 50%; bottom: calc(110px + env(safe-area-inset-bottom)); z-index: 60;
+    transform: translateX(-50%); background: rgba(40,40,40,.95); padding: 8px 14px;
+    border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+  #busyOverlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: rgba(0,0,0,.72); backdrop-filter: blur(3px); pointer-events: all; }
+  #busyPanel { min-width: 220px; max-width: 90vw; padding: 24px; border: 1px solid #444; border-radius: 14px;
+    background: #202020; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+  #busySpinner { width: 34px; height: 34px; border: 4px solid #555; border-top-color: #80b9ff;
+    border-radius: 50%; animation: spin .8s linear infinite; }
+  #busyText { font-weight: 700; }
+  #busySub { color: #aaa; font-size: 12px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <span id="stats">読み込み中…</span>
+    <span class="grow"></span>
+    <a href="/favorites">♡ 一覧</a>
+    <a href="/trash" id="trashLink">🗑 0</a>
+    <select id="folder" aria-label="フォルダ">
+      <option value="">すべての画像</option>
+    </select>
+    <select id="order" aria-label="並び順">
+      <option value="new">新しい順</option>
+      <option value="old">古い順</option>
+    </select>
+    <select id="quality" aria-label="画像品質">
+      <option value="light">低画質</option>
+      <option value="high">高画質</option>
+      <option value="wifi">高画質(WiFi)</option>
+    </select>
+    <button id="rescan">再スキャン</button>
+  </header>
+  <div id="stage">
+    <div class="layer" id="back"><img id="backImg" alt="" hidden></div>
+    <div class="layer" id="card"><img id="cardImg" alt="" hidden><div class="fname" id="cardName"></div></div>
+    <div class="badge" id="badgeFav">♡ お気に入り</div>
+    <div class="badge" id="badgeSkip">✕ スキップ</div>
+    <div class="badge" id="badgeTrash">🗑 ゴミ箱</div>
+    <div id="loadingMsg" hidden>読み込み中…</div>
+    <div id="empty" hidden>
+      <div id="emptyText">未選別の画像はありません</div>
+      <button id="rescan2" style="background:#2a2a2a;color:#eee;border:0;border-radius:6px;padding:8px 14px;">再スキャン</button>
+    </div>
+  </div>
+  <footer>
+    <button id="btnSkip" aria-label="スキップ">✕</button>
+    <button id="btnTrash" class="small" aria-label="ゴミ箱へ">🗑</button>
+    <button id="btnUndo" class="small" aria-label="取り消し">↩</button>
+    <button id="btnFav" aria-label="お気に入り">♡</button>
+  </footer>
+</div>
+<div id="busyOverlay" hidden role="status" aria-live="polite">
+  <div id="busyPanel">
+    <div id="busySpinner"></div>
+    <div id="busyText">取り消し中…</div>
+    <div id="busySub">処理が完了するまで画面操作は無効です</div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const card = $('card'), cardImg = $('cardImg'), backImg = $('backImg');
+
+let queue = [];                       // queue[0] が現在の画像、queue[1] が次
+let stats = { unreviewed: 0, favorite: 0, skipped: 0, trashed: 0, purged: 0 };
+let order = localStorage.getItem('order') || 'new';
+// 画質モード: light=低画質(サムネイル) / high=高画質(元画像) / wifi=高画質で先読みを多めにする
+const PRELOAD_COUNT = { light: 8, high: 5, wifi: 10 };
+let quality = localStorage.getItem('imageQuality') || 'high';
+if (!(quality in PRELOAD_COUNT)) quality = 'high';
+let folder = localStorage.getItem('folder') || '';   // '' はすべての画像
+let folders = [];                     // {name, count} 月フォルダごとの未選別の枚数
+let fetching = false, busy = false, loaded = false, rescanRunning = false;
+let epoch = 0, actionVer = 0;
+const unsaved = new Set();            // サーバーへの保存が終わっていないスワイプ済み画像のID
+let waiting = false;                  // 次の画像の読み込み待ち(背面の画像を更新しない)
+let chain = Promise.resolve();        // サーバーへの書き込みを順番に送るための鎖
+const UNDO_LIMIT = 50;
+let undoStack = [];                   // この画面での操作履歴 {item, status, img}(取り消しを即時に行うため)
+const seen = new Set();               // このセッションで選別済みのID(重複表示防止)
+const preloaded = new Map();
+let renderedId = null;
+
+$('order').value = order;
+$('quality').value = quality;
+
+// ---- フォルダ
+const folderParam = () => `folder=${encodeURIComponent(folder)}`;
+const inFolder = (it) => !folder || it.folder === folder;
+
+function renderFolders() {
+  const list = [...folders];
+  if (folder && !list.some((f) => f.name === folder)) list.push({ name: folder, count: 0 });
+  const options = [['', 'すべての画像'],
+    ...list.map((f) => [f.name, `${f.name} (${f.count.toLocaleString()})`])];
+  const sel = $('folder');
+  // 選択肢の増減がないときは文字だけを書き換える(開いている選択欄を作り直さない)。
+  if (sel.options.length !== options.length || options.some(([v], i) => sel.options[i].value !== v)) {
+    sel.replaceChildren(...options.map(([v, label]) => new Option(label, v)));
+  }
+  options.forEach(([, label], i) => { sel.options[i].textContent = label; });
+  sel.value = folder;
+}
+
+function addFolderCount(it, delta) {
+  const f = folders.find((x) => x.name === it.folder);
+  if (f) { f.count = Math.max(0, f.count + delta); renderFolders(); }
+}
+
+async function loadFolders() {
+  const ver = actionVer;
+  try {
+    await chain;                        // 保存中のスワイプが件数に反映されてから取得する。
+    const r = await fetch('/api/folders?status=unreviewed');
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    if (ver !== actionVer) return;      // 取得中に操作があれば、端末側の件数を優先する。
+    folders = d.folders;
+    renderFolders();
+  } catch (e) {
+    // 件数が取れなくても選別は続けられる。
+  }
+}
+
+// ---- 通信
+function post(url, body) {
+  const p = chain.then(() =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'swipe-sorter' },
+      body: JSON.stringify(body)
+    }).then(async (r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    })
+  );
+  chain = p.catch(() => {});
+  return p;
+}
+
+function imageUrl(it) {
+  return quality === 'light' ? (it.thumb || it.url) : it.url;   // high と wifi は元画像
+}
+
+async function refill() {
+  const target = PRELOAD_COUNT[quality] + 8;   // キューに溜めておく枚数(先読み枚数より多めにする)
+  if (fetching || queue.length >= target) return;
+  fetching = true;
+  render();
+  const myEpoch = epoch, ver = actionVer;
+  try {
+    // 保存の完了は待たない(保存が遅くても画像が尽きないように)。
+    // 保存が終わっていない画像は、除外リストに加えてサーバーに渡す。
+    const ex = [...queue.map((i) => i.id), ...unsaved].join(',');
+    const r = await fetch(`/api/next?n=${Math.min(50, target + 4)}&order=${order}&${folderParam()}&exclude=${ex}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    if (myEpoch !== epoch) return;
+    for (const it of d.items) {
+      if (!seen.has(it.id) && !queue.some((q) => q.id === it.id)) queue.push(it);
+    }
+    // 保存待ちが残っている間は、サーバーの件数は古いので使わない。
+    if (ver === actionVer && unsaved.size === 0) stats = d.stats;
+    loaded = true;
+    render();
+    preload();
+  } catch (e) {
+    toast('読み込みに失敗しました。接続を確認してください');
+  } finally {
+    if (myEpoch === epoch) {
+      fetching = false;
+      if (loaded) render();
+    }
+  }
+}
+
+function preload() {
+  // 低画質はサムネイルを8枚、高画質は元画像を5枚、高画質(WiFi)は元画像を10枚まで先読みする。
+  const limit = PRELOAD_COUNT[quality];
+  queue.slice(0, limit).forEach((it) => {
+    if (!preloaded.has(it.id)) {
+      const im = new Image();
+      im.decoding = 'async';
+      im.src = imageUrl(it);
+      preloaded.set(it.id, im);
+    }
+  });
+  if (preloaded.size > 40 + PRELOAD_COUNT[quality]) {
+    for (const k of preloaded.keys()) {
+      if (!queue.some((q) => q.id === k)) preloaded.delete(k);
+      if (preloaded.size <= 20) break;
+    }
+  }
+}
+
+// ---- ピンチズーム
+let zoomScale = 1, zoomX = 0, zoomY = 0;
+let pointerPoints = new Map();
+let pinchState = null, panState = null, suppressSwipeUntilRelease = false;
+
+function applyZoom() {
+  if (zoomScale <= 1.001) {
+    zoomScale = 1; zoomX = 0; zoomY = 0;
+  }
+  cardImg.style.transform = `translate3d(${zoomX}px, ${zoomY}px, 0) scale(${zoomScale})`;
+}
+
+function resetZoom() {
+  zoomScale = 1; zoomX = 0; zoomY = 0;
+  pinchState = null; panState = null;
+  cardImg.style.transform = '';
+}
+
+function pointDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function pointMiddle(a, b) {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+function startPinch() {
+  const points = Array.from(pointerPoints.values()).slice(0, 2);
+  if (points.length < 2) return;
+  const middle = pointMiddle(points[0], points[1]);
+  pinchState = {
+    distance: Math.max(pointDistance(points[0], points[1]), 1),
+    scale: zoomScale,
+    middleX: middle.x,
+    middleY: middle.y,
+    zoomX,
+    zoomY
+  };
+  drag = null;
+  panState = null;
+  suppressSwipeUntilRelease = true;
+}
+
+function movePinch() {
+  if (!pinchState || pointerPoints.size < 2) return;
+  const points = Array.from(pointerPoints.values()).slice(0, 2);
+  const middle = pointMiddle(points[0], points[1]);
+  const ratio = pointDistance(points[0], points[1]) / pinchState.distance;
+  zoomScale = Math.min(4, Math.max(1, pinchState.scale * ratio));
+  zoomX = pinchState.zoomX + (middle.x - pinchState.middleX);
+  zoomY = pinchState.zoomY + (middle.y - pinchState.middleY);
+  applyZoom();
+}
+
+// ---- 描画
+function render() {
+  const cur = queue[0], nxt = queue[1];
+  const curId = cur ? cur.id : null;
+  if (curId !== renderedId) {
+    resetZoom();
+    renderedId = curId;
+  }
+  if (cur) {
+    const src = imageUrl(cur);
+    if (cardImg.dataset.src !== src) {
+      cardImg.dataset.src = src;
+      cardImg.src = src;
+    }
+    cardImg.hidden = false;
+    $('cardName').textContent = cur.name || '';
+  } else {
+    $('cardName').textContent = '';
+    cardImg.removeAttribute('src');
+    delete cardImg.dataset.src;
+    cardImg.hidden = true;
+  }
+  if (waiting) {
+    // 読み込み待ちの間は背面の画像を変えない
+  } else if (nxt) {
+    const src = imageUrl(nxt);
+    if (backImg.dataset.src !== src) {
+      backImg.dataset.src = src;
+      backImg.src = src;
+    }
+    backImg.hidden = false;
+  } else {
+    backImg.removeAttribute('src');
+    delete backImg.dataset.src;
+    backImg.hidden = true;
+  }
+  $('empty').hidden = !(loaded && !cur && !fetching);
+  $('loadingMsg').hidden = !(!cur && (fetching || !loaded));
+  $('emptyText').textContent = folder
+    ? 'このフォルダに未選別の画像はありません' : '未選別の画像はありません';
+  $('stats').textContent =
+    `未選別 ${stats.unreviewed.toLocaleString()} ・ ♡ ${stats.favorite.toLocaleString()}`;
+  $('trashLink').textContent = `🗑 ${(stats.trashed || 0).toLocaleString()}`;
+}
+
+function setPose(dx, dy) {
+  if (dy > 0 && dy > Math.abs(dx)) {                 // 下方向のドラッグ = ゴミ箱
+    card.style.transform = `translate(${dx * 0.3}px, ${dy}px)`;
+    $('badgeTrash').style.opacity = Math.min(dy / (window.innerHeight * 0.18), 1);
+    $('badgeFav').style.opacity = 0;
+    $('badgeSkip').style.opacity = 0;
+    return;
+  }
+  card.style.transform = `translate(${dx}px, ${dy * 0.3}px) rotate(${dx / 20}deg)`;
+  const p = Math.min(Math.abs(dx) / (window.innerWidth * 0.25), 1);
+  $('badgeFav').style.opacity = dx > 0 ? p : 0;
+  $('badgeSkip').style.opacity = dx < 0 ? p : 0;
+  $('badgeTrash').style.opacity = 0;
+}
+
+function resetPose() {
+  card.classList.remove('anim');
+  card.style.transform = '';
+  card.style.opacity = '';
+  $('badgeFav').style.opacity = 0;
+  $('badgeSkip').style.opacity = 0;
+  $('badgeTrash').style.opacity = 0;
+}
+
+function showBusyOverlay(show, message = '処理中…') {
+  $('busyText').textContent = message;
+  $('busyOverlay').hidden = !show;
+}
+
+async function refreshStats() {
+  const myFolder = folder;
+  try {
+    const r = await fetch(`/api/stats?${folderParam()}`);
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    if (myFolder !== folder) return;
+    stats = d;
+    render();
+  } catch (e) {
+    // 統計の再取得に失敗しても、元のエラー表示を優先する。
+  }
+}
+
+// ---- 操作
+function commit(status) {
+  const it = queue[0];
+  if (!it || busy) return;
+  busy = true;
+  actionVer++;
+  const dir = status === 'favorite' ? 1 : -1;
+  resetZoom();
+  card.classList.add('anim');
+  card.style.transform = status === 'trashed'
+    ? `translate(0, ${window.innerHeight * 1.2}px)`
+    : `translate(${dir * window.innerWidth * 1.2}px, 0) rotate(${dir * 25}deg)`;
+  card.style.opacity = 0;
+  seen.add(it.id);
+  undoStack.push({ item: it, status, img: preloaded.get(it.id) || null });
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  // 画像データを保持するのは直近10件だけ(メモリ節約。古いものはブラウザのキャッシュに任せる)。
+  if (undoStack.length > 10) undoStack[undoStack.length - 11].img = null;
+  queue.shift();
+  if (inFolder(it)) stats.unreviewed = Math.max(0, stats.unreviewed - 1);
+  stats[status]++;
+  addFolderCount(it, -1);
+  unsaved.add(it.id);
+  post('/api/mark', { id: it.id, status }).then(() => {
+    unsaved.delete(it.id);
+  }).catch(async () => {
+    unsaved.delete(it.id);
+    seen.delete(it.id); // 保存失敗時は未選別のままなので、再読み込み後に再表示できるようにする。
+    undoStack = [];
+    toast('保存に失敗しました。通信を確認します');
+    await refreshStats();
+    await reload();
+  });
+  setTimeout(async () => {
+    // 次の画像が読み込めるまで、カードは画面外・透明のままにしておく。
+    // (すぐ戻すと、ブラウザが読み込み完了まで前の画像を表示し続けるため)
+    waiting = true;
+    render();
+    preload();
+    try {
+      await whenImageReady(cardImg, 3000);
+    } finally {
+      waiting = false;
+      resetPose();
+      render();
+      busy = false;
+      refill();
+    }
+  }, 230);
+}
+
+// 画像の読み込みとデコードが終わるまで待つ(最長 ms ミリ秒)。
+function whenImageReady(img, ms) {
+  return new Promise((resolve) => {
+    if (img.hidden || !img.getAttribute('src')) { resolve(); return; }
+    let finished = false;
+    const finish = () => { if (!finished) { finished = true; resolve(); } };
+    setTimeout(finish, ms);
+    const decode = () => (img.decode ? img.decode().then(finish, finish) : finish());
+    if (img.complete && img.naturalWidth > 0) decode();
+    else {
+      img.addEventListener('load', decode, { once: true });
+      img.addEventListener('error', finish, { once: true });
+    }
+  });
+}
+
+async function undo() {
+  if (busy) return;
+
+  // 端末に操作履歴があるときは、サーバーの応答を待たずに、その場で画面を元に戻す。
+  const entry = undoStack.pop();
+  if (entry) {
+    actionVer++;
+    const ver = actionVer;
+    const it = entry.item;
+    seen.delete(it.id);
+    queue = queue.filter((q) => q.id !== it.id);
+    queue.unshift(it);
+    stats[entry.status] = Math.max(0, (stats[entry.status] || 0) - 1);
+    if (inFolder(it)) stats.unreviewed++;
+    addFolderCount(it, 1);
+    resetPose();
+    resetZoom();
+    render();
+    preload();
+    // サーバーへの反映は裏で行う(直前までの保存が終わってから順番に送られる)。
+    const myFolder = folder;
+    post(`/api/undo?${folderParam()}`, { id: it.id }).then((d) => {
+      if (d.stats && ver === actionVer && myFolder === folder) { stats = d.stats; render(); }
+    }).catch(async () => {
+      toast('取り消しに失敗しました。表示を元に戻します');
+      undoStack = [];
+      await refreshStats();
+      await reload();
+    });
+    return;
+  }
+
+  // 履歴がないとき(ページを開き直した直後など)は、サーバーの履歴から戻す。
+  busy = true;
+  showBusyOverlay(true, '取り消し中…');
+  try {
+    const d = await post(`/api/undo?${folderParam()}`, {});
+    if (d.stats) stats = d.stats; // 件数はフロント側で増減させず、DBの最新値に合わせる。
+    if (!d.item) {
+      toast('取り消せる操作がありません');
+      render();
+      return;
+    }
+    actionVer++;
+    addFolderCount(d.item, 1);
+    seen.delete(d.item.id);
+    queue = queue.filter((q) => q.id !== d.item.id);
+    queue.unshift(d.item);
+    resetPose();
+    resetZoom();
+    render();
+    preload();
+  } catch (e) {
+    toast('取り消しに失敗しました。ゴミ箱の一括削除中でないか確認してください');
+  } finally {
+    showBusyOverlay(false);
+    busy = false;
+  }
+}
+
+// ---- スワイプとピンチ操作
+let drag = null;
+card.addEventListener('pointerdown', (e) => {
+  if (busy || !queue[0]) return;
+  pointerPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { card.setPointerCapture(e.pointerId); } catch (_) {}
+
+  if (pointerPoints.size >= 2) {
+    startPinch();
+    return;
+  }
+  if (suppressSwipeUntilRelease) return;
+  if (zoomScale > 1.001) {
+    panState = { id: e.pointerId, x: e.clientX, y: e.clientY, zoomX, zoomY };
+    return;
+  }
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY,
+    t: performance.now(), dx: 0, dy: 0 };
+  card.classList.remove('anim');
+});
+
+card.addEventListener('pointermove', (e) => {
+  if (pointerPoints.has(e.pointerId)) {
+    pointerPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+  if (pinchState && pointerPoints.size >= 2) {
+    movePinch();
+    return;
+  }
+  if (suppressSwipeUntilRelease) return;
+  if (panState && panState.id === e.pointerId) {
+    zoomX = panState.zoomX + (e.clientX - panState.x);
+    zoomY = panState.zoomY + (e.clientY - panState.y);
+    applyZoom();
+    return;
+  }
+  if (!drag || drag.id !== e.pointerId) return;
+  drag.dx = e.clientX - drag.x;
+  drag.dy = e.clientY - drag.y;
+  setPose(drag.dx, drag.dy);
+});
+
+function endDrag() {
+  if (!drag) return;
+  const dx = drag.dx, dy = drag.dy;
+  const dt = Math.max(performance.now() - drag.t, 1);
+  const v = dx / dt, vy = dy / dt;
+  drag = null;
+  const th = window.innerWidth * 0.25, thy = window.innerHeight * 0.18;
+  if (dy > Math.abs(dx) && (dy > thy || (dy > 40 && vy > 0.6))) commit('trashed');
+  else if (dx > th || (dx > 40 && v > 0.6)) commit('favorite');
+  else if (dx < -th || (dx < -40 && v < -0.6)) commit('skipped');
+  else { card.classList.add('anim'); setPose(0, 0); card.style.transform = ''; }
+}
+
+function finishPointer(e, cancelled = false) {
+  pointerPoints.delete(e.pointerId);
+  if (pinchState) {
+    if (pointerPoints.size < 2) {
+      pinchState = null;
+      if (pointerPoints.size > 0) suppressSwipeUntilRelease = true;
+      else suppressSwipeUntilRelease = false;
+    }
+    return;
+  }
+  if (suppressSwipeUntilRelease) {
+    if (pointerPoints.size === 0) suppressSwipeUntilRelease = false;
+    return;
+  }
+  if (panState && panState.id === e.pointerId) {
+    panState = null;
+    return;
+  }
+  if (drag && drag.id === e.pointerId) {
+    if (cancelled) {
+      drag = null;
+      card.classList.add('anim');
+      resetPose();
+    } else {
+      endDrag();
+    }
+  }
+}
+
+card.addEventListener('pointerup', (e) => finishPointer(e, false));
+card.addEventListener('pointercancel', (e) => finishPointer(e, true));
+card.addEventListener('dragstart', (e) => e.preventDefault());
+card.addEventListener('dblclick', resetZoom); // ダブルタップ/ダブルクリックでも拡大を解除できる。
+
+$('btnFav').onclick = () => commit('favorite');
+$('btnSkip').onclick = () => commit('skipped');
+$('btnTrash').onclick = () => commit('trashed');
+$('btnUndo').onclick = undo;
+window.addEventListener('keydown', (e) => {
+  if (busy) return;
+  if (e.key === 'ArrowRight') commit('favorite');
+  else if (e.key === 'ArrowLeft') commit('skipped');
+  else if (e.key === 'ArrowDown' || e.key === 'Delete') commit('trashed');
+  else if (e.key === 'z' || e.key === 'Backspace') undo();
+  else if (e.key === 'Escape') resetZoom();
+});
+
+// ---- 並び順・画質・再スキャン
+async function reload() {
+  epoch++;
+  queue = [];
+  loaded = false;
+  fetching = false;
+  renderedId = null;
+  drag = null;
+  pointerPoints.clear();
+  pinchState = null;
+  panState = null;
+  suppressSwipeUntilRelease = false;
+  resetPose();
+  resetZoom();
+  preloaded.clear();
+  render();
+  loadFolders();
+  await refill();
+}
+
+$('order').onchange = (e) => {
+  if (busy) return;
+  order = e.target.value;
+  localStorage.setItem('order', order);
+  reload();
+};
+
+$('folder').onchange = (e) => {
+  if (busy) { e.target.value = folder; return; }
+  folder = e.target.value;
+  localStorage.setItem('folder', folder);
+  if (folder) stats.unreviewed = folders.find((f) => f.name === folder)?.count || 0;
+  reload();
+  chain.then(refreshStats);             // 保存待ちがあった場合に、件数を正しい値に合わせる。
+};
+
+$('quality').onchange = (e) => {
+  if (busy) return;
+  quality = e.target.value;
+  localStorage.setItem('imageQuality', quality);
+  resetZoom();
+  preloaded.clear();
+  renderedId = null;
+  render();
+  preload();
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function rescan() {
+  if (rescanRunning || busy) return;
+  rescanRunning = true;
+  $('rescan').disabled = true;
+  $('rescan2').disabled = true;
+  toast('スキャン中…');
+  try {
+    let r = await fetch('/api/rescan', {
+      method: 'POST',
+      headers: { 'X-Requested-With': 'swipe-sorter' }
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    let s = await r.json();
+    while (s.running) {
+      await sleep(1800);                 // setIntervalを使わず、ポーリングの重複を防ぐ。
+      r = await fetch('/api/rescan');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      s = await r.json();
+    }
+    if (s.error) {
+      toast('スキャン失敗: ' + s.error);
+      return;
+    }
+    toast(`スキャン完了: ${s.added || 0} 枚追加`);
+    if ((s.added || 0) > 0 || !queue.length) {
+      // スキャン完了とUndo/カードアニメーションが重なった場合は、操作が終わってからキューを更新する。
+      while (busy) await sleep(100);
+      await reload();
+    } else {
+      await refreshStats();
+      await loadFolders();
+    }
+  } catch (e) {
+    toast('スキャンの状態を取得できませんでした');
+  } finally {
+    rescanRunning = false;
+    $('rescan').disabled = false;
+    $('rescan2').disabled = false;
+  }
+}
+$('rescan').onclick = rescan;
+$('rescan2').onclick = rescan;
+
+// ---- 補助
+let toastTimer;
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+renderFolders();
+loadFolders();
+refill();
+</script>
+</body>
+</html>

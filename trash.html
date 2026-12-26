@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111111">
+<title>ゴミ箱</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: #111; color: #eee;
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap;
+    gap: 6px; padding: 8px 12px; padding-top: calc(8px + env(safe-area-inset-top));
+    background: rgba(17,17,17,.95); font-size: 14px; }
+  header .grow { flex: 1; }
+  header a, header button { background: #2a2a2a; color: #eee; border: 0; border-radius: 6px;
+    padding: 6px 10px; font-size: 13px; text-decoration: none; white-space: nowrap; }
+  header button.danger { color: #ff9a9a; }
+  #grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px;
+    padding-bottom: env(safe-area-inset-bottom); }
+  @media (min-width: 700px) { #grid { grid-template-columns: repeat(6, 1fr); } }
+  .cell { position: relative; aspect-ratio: 1; background: #1c1c1c; padding: 0; border: 0; overflow: hidden; }
+  .cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #msg { padding: 32px 16px; text-align: center; color: #999; }
+  #sentinel { height: 1px; }
+
+  #viewer { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  #viewer .top { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 13px; color: #bbb; }
+  #viewer .top .grow { flex: 1; }
+  #viewer .imgwrap { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  #viewer img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+  .fname { position: absolute; left: 8px; bottom: 8px; z-index: 2; max-width: 70%; padding: 2px 8px;
+    font-size: 12px; line-height: 1.5; color: #eee; background: rgba(0,0,0,.55); border-radius: 6px;
+    pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fname:empty { display: none; }
+  #viewer .nav { position: absolute; top: 0; bottom: 0; width: 22%; background: none; border: 0;
+    color: rgba(255,255,255,.6); font-size: 28px; }
+  #viewer #prev { left: 0; text-align: left; padding-left: 10px; }
+  #viewer #next { right: 0; text-align: right; padding-right: 10px; }
+  #viewer .bar { display: flex; justify-content: center; gap: 16px; padding: 12px; }
+  #viewer .bar button, #viewer .top button { background: #2a2a2a; color: #eee; border: 0; border-radius: 8px;
+    padding: 10px 16px; font-size: 14px; }
+  #viewer .bar button.danger { color: #ff9a9a; }
+  #toast { position: fixed; left: 50%; bottom: calc(90px + env(safe-area-inset-bottom)); z-index: 20;
+    transform: translateX(-50%); background: rgba(40,40,40,.95); padding: 8px 14px; border-radius: 8px;
+    font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">← 選別</a>
+  <span id="count">🗑 …</span>
+  <span class="grow"></span>
+  <button id="empty" class="danger">ゴミ箱を空にする</button>
+</header>
+<main>
+  <div id="grid"></div>
+  <div id="msg" hidden></div>
+  <div id="sentinel"></div>
+</main>
+
+<div id="viewer" hidden>
+  <div class="top">
+    <span id="vpos"></span>
+    <span class="grow"></span>
+    <button id="vclose">閉じる</button>
+  </div>
+  <div class="imgwrap">
+    <img id="vimg" alt="">
+    <div class="fname" id="vname"></div>
+    <button class="nav" id="prev" aria-label="前へ">‹</button>
+    <button class="nav" id="next" aria-label="次へ">›</button>
+  </div>
+  <div class="bar">
+    <button id="vrestore">復元</button>
+    <button id="vpurge" class="danger">完全削除</button>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const PAGE = 30;
+let items = [];
+const ids = new Set();
+let total = 0, loading = false, done = false, epoch = 0, jobRunning = false, saving = false;
+let view = -1;
+
+function updateCount() {
+  $('count').textContent = `🗑 ${total.toLocaleString()} 枚`;
+  const msg = $('msg');
+  if (done && items.length === 0) { msg.textContent = 'ゴミ箱は空です'; msg.hidden = false; }
+  else msg.hidden = true;
+}
+
+function addCell(it) {
+  const b = document.createElement('button');
+  b.className = 'cell';
+  b.dataset.id = it.id;
+  const im = document.createElement('img');
+  im.loading = 'lazy';
+  im.decoding = 'async';
+  im.alt = '';
+  im.src = it.thumb || it.url;
+  b.appendChild(im);
+  b.onclick = () => openViewer(items.findIndex((x) => x.id === it.id));
+  $('grid').appendChild(b);
+}
+
+async function loadMore() {
+  if (loading || done) return;
+  loading = true;
+  const my = epoch;
+  try {
+    const r = await fetch(`/api/trash?limit=${PAGE}&offset=${items.length}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    if (my !== epoch) return;
+    total = d.total;
+    for (const it of d.items) {
+      if (ids.has(it.id)) continue;
+      ids.add(it.id);
+      items.push(it);
+      addCell(it);
+    }
+    if (d.items.length < PAGE) done = true;
+    updateCount();
+  } catch (e) {
+    toast('読み込みに失敗しました。接続を確認してください');
+  } finally {
+    if (my === epoch) {
+      loading = false;
+      requestAnimationFrame(checkFill);
+    }
+  }
+}
+
+function checkFill() {
+  if (done || loading) return;
+  if ($('sentinel').getBoundingClientRect().top < window.innerHeight + 800) loadMore();
+}
+
+function reset() {
+  epoch++;
+  items = [];
+  ids.clear();
+  total = 0; loading = false; done = false;
+  $('grid').textContent = '';
+  closeViewer();
+  loadMore();
+}
+
+new IntersectionObserver((entries) => {
+  if (entries.some((entry) => entry.isIntersecting)) loadMore();
+}, { rootMargin: '800px' }).observe($('sentinel'));
+
+// ---- 拡大表示
+// 元画像を、デコードまで済ませた状態で前後2枚ぶん持っておく(切り替え時に荒い画像を挟まないため)。
+const ready = new Map();               // id -> {im, ok, done, p}
+const READY_MAX = 12, SLOW_MS = 300;
+let viewToken = 0;
+
+function prepare(it) {
+  let e = ready.get(it.id);
+  if (e && e.done && !e.ok) { ready.delete(it.id); e = null; }   // 失敗した読み込みはやり直す。
+  if (e) { ready.delete(it.id); ready.set(it.id, e); return e; } // 使った順に並べ替える。
+  const im = new Image();
+  im.decoding = 'async';
+  im.src = it.url;
+  e = { im, ok: false, done: false };
+  e.p = im.decode().then(() => true, () => false).then((ok) => { e.ok = ok; e.done = true; return ok; });
+  ready.set(it.id, e);
+  while (ready.size > READY_MAX) ready.delete(ready.keys().next().value);
+  return e;
+}
+
+// instant=true: 一覧から開いたとき。表示済みのサムネイルをすぐ出す。
+function showView(instant) {
+  const it = items[view];
+  if (!it) { closeViewer(); return; }
+  const v = $('vimg');
+  const my = ++viewToken;
+  const apply = (src) => {
+    if (my !== viewToken) return;
+    v.src = src;
+    $('vname').textContent = it.name || '';
+    $('vpos').textContent = `${view + 1} / ${total.toLocaleString()}`;
+  };
+  const e = prepare(it);
+  if (e.done && e.ok) {
+    apply(it.url);                     // 用意できていれば、1回で切り替える。
+  } else {
+    // 用意できていない間は、今の画像を表示したままにする。遅いときだけサムネイルを先に出す。
+    const timer = instant ? null : setTimeout(() => { if (it.thumb) apply(it.thumb); }, SLOW_MS);
+    if (instant && it.thumb) apply(it.thumb);
+    e.p.then((ok) => {
+      clearTimeout(timer);
+      if (my === viewToken) apply(ok || !it.thumb ? it.url : it.thumb);
+    });
+  }
+  for (const d of [1, -1, 2, -2]) {
+    const n = items[view + d];
+    if (n) prepare(n);
+  }
+  if (view >= items.length - 3) loadMore();
+}
+
+function openViewer(index) {
+  if (index < 0) return;
+  view = index;
+  $('viewer').hidden = false;
+  document.body.style.overflow = 'hidden';
+  showView(true);
+}
+
+function closeViewer() {
+  view = -1;
+  viewToken++;
+  $('viewer').hidden = true;
+  $('vimg').removeAttribute('src');
+  document.body.style.overflow = '';
+}
+
+function step(delta) {
+  if (view < 0) return;
+  const next = view + delta;
+  if (next < 0 || next >= items.length) return;
+  view = next;
+  showView();
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'swipe-sorter' },
+    body: JSON.stringify(body)
+  });
+  // 404は対象が既に一覧から消えている状態として扱う。
+  if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
+}
+
+// 表示中の一覧から、指定した1件を取り除く(保存中に前後へ移動しても、対象の画像だけを消す)。
+function removeItem(it, message) {
+  const index = items.indexOf(it);
+  if (index < 0) return;
+  items.splice(index, 1);
+  ids.delete(it.id);
+  total = Math.max(0, total - 1);
+  const cell = $('grid').querySelector(`[data-id="${it.id}"]`);
+  if (cell) cell.remove();
+  toast(message);
+  updateCount();
+  if (view < 0) return;
+  if (items.length === 0) { closeViewer(); loadMore(); return; }
+  if (index < view || view >= items.length) view--;
+  showView();
+}
+
+async function restore() {
+  const it = items[view];
+  if (!it || jobRunning || saving) return;
+  saving = true;
+  try {
+    await postJson('/api/restore', { id: it.id });
+  } catch (e) {
+    toast(e.message.includes('409') ? 'ゴミ箱の一括削除中は復元できません' : '復元に失敗しました');
+    return;
+  } finally {
+    saving = false;
+  }
+  removeItem(it, '復元しました(未選別に戻りました)');
+}
+
+async function purge() {
+  const it = items[view];
+  if (!it || jobRunning || saving) return;
+  if (!confirm('この画像を完全に削除します。HDDとSDから消え、元に戻せません。よろしいですか?')) return;
+  saving = true;
+  try {
+    await postJson('/api/purge', { id: it.id });
+  } catch (e) {
+    toast(e.message.includes('409') ? 'ゴミ箱の一括削除中は個別削除できません' : '削除に失敗しました');
+    return;
+  } finally {
+    saving = false;
+  }
+  removeItem(it, '完全に削除しました');
+}
+
+async function emptyTrash() {
+  if (jobRunning) return;
+  if (total === 0) { toast('ゴミ箱は空です'); return; }
+  if (!confirm(`ゴミ箱の ${total.toLocaleString()} 枚を完全に削除します。HDDとSDから消え、元に戻せません。よろしいですか?`)) return;
+  $('empty').disabled = true;
+  try {
+    const r = await fetch('/api/empty_trash', {
+      method: 'POST',
+      headers: { 'X-Requested-With': 'swipe-sorter' }
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  } catch (e) {
+    $('empty').disabled = false;
+    toast('削除を開始できませんでした');
+    return;
+  }
+
+  jobRunning = true;
+  const poll = async () => {
+    try {
+      const r = await fetch('/api/empty_trash');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const s = await r.json();
+      if (s.running) {
+        toast(`削除中… ${s.done.toLocaleString()} / ${s.total.toLocaleString()}`);
+        setTimeout(poll, 1000);
+        return;
+      }
+      jobRunning = false;
+      $('empty').disabled = false;
+      const failed = s.failed || 0;
+      if (s.error) toast('削除に失敗しました: ' + s.error);
+      else if (failed > 0) toast(`${(s.total - failed).toLocaleString()} 枚を削除しました。${failed.toLocaleString()} 枚は削除できず、ゴミ箱に残っています`);
+      else toast(`${s.total.toLocaleString()} 枚を完全に削除しました`);
+      reset();
+    } catch (e) {
+      jobRunning = false;
+      $('empty').disabled = false;
+      toast('状態を取得できませんでした');
+    }
+  };
+  poll();
+}
+
+$('vclose').onclick = closeViewer;
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('vrestore').onclick = restore;
+$('vpurge').onclick = purge;
+$('empty').onclick = emptyTrash;
+window.addEventListener('keydown', (e) => {
+  if (view < 0) return;
+  if (e.key === 'ArrowLeft') step(-1);
+  else if (e.key === 'ArrowRight') step(1);
+  else if (e.key === 'Escape') closeViewer();
+});
+
+// 拡大表示中の左右スワイプで前後へ
+let sx = null;
+$('vimg').addEventListener('touchstart', (e) => {
+  if (e.touches.length === 1) sx = e.touches[0].clientX;
+  else sx = null;
+}, { passive: true });
+$('vimg').addEventListener('touchend', (e) => {
+  if (sx === null || e.changedTouches.length !== 1) return;
+  const dx = e.changedTouches[0].clientX - sx;
+  sx = null;
+  if (dx > 60) step(-1);
+  else if (dx < -60) step(1);
+});
+
+let toastTimer;
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+loadMore();
+</script>
+</body>
+</html>
